@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.turbo/
+.env
+*.log
+# Terraform
+infra/.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl
+crash.log
