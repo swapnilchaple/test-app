@@ -22,3 +22,7 @@ output "ecs_cluster_name" {
 output "namespace_arn" {
   value = aws_service_discovery_http_namespace.main.arn
 }
+
+output "alb_url" {
+  value = "http://${aws_lb.main.dns_name}"
+}

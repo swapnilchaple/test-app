@@ -9,8 +9,8 @@ provider "aws" {
   # so anything in the account can be traced back to this project.
   default_tags {
     tags = {
-        Project = var.project
-        ManagedBy = "terraform"
+      Project   = var.project
+      ManagedBy = "terraform"
     }
   }
 }
