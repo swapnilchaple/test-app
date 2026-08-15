@@ -1,0 +1,80 @@
+name: Deploy to ECS
+
+on:
+    push:
+        branches: [main]
+    workflow_dispatch: # lets you run it manually from the Actions tab
+
+# Required for OIDC: the job needs to mint an ID token
+permissions:
+    id-token: write
+    contents: read
+
+env:
+    AWS_REGION: ap-south-1
+    CLUSTER: test-app-cluster
+    ECR_REGISTRY: 124355648672.dkr.ecr.ap-south-1.amazonaws.com
+    ROLE_ARN: arn:aws:iam::124355648672:role/test-app-github-actions
+
+jobs:
+    deploy:
+        runs-on: ubuntu-latest
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v4
+
+            - name: Configure AWS credentials (OIDC)
+              uses: aws-actions/configure-aws-credentials@v4
+              with:
+                  role-to-assume: ${{ env.ROLE_ARN }}
+                  aws-region: ${{ env.AWS_REGION }}
+
+            - name: Log in to Amazon ECR
+              uses: aws-actions/amazon-ecr-login@v2
+
+            - name: Build and push images
+              env:
+                  IMAGE_TAG: ${{ github.sha }}
+              run: |
+                  set -euo pipefail
+                  for svc in gateway orders; do
+                    REPO="$ECR_REGISTRY/test-app/$svc"
+                    echo "::group::Building $svc"
+                    docker build --platform linux/amd64 \
+                      -f "apps/$svc/Dockerfile" \
+                      -t "$REPO:$IMAGE_TAG" -t "$REPO:latest" .
+                    docker push "$REPO:$IMAGE_TAG"
+                    docker push "$REPO:latest"
+                    echo "::endgroup::"
+                  done
+
+            - name: Deploy to ECS
+              env:
+                  IMAGE_TAG: ${{ github.sha }}
+              run: |
+                  set -euo pipefail
+                  for svc in gateway orders; do
+                    REPO="$ECR_REGISTRY/test-app/$svc"
+                    FAMILY="test-app-$svc"
+                    echo "Deploying $svc -> $REPO:$IMAGE_TAG"
+
+                    # Take the current task def, swap in the new image, drop read-only fields
+                    TASK_DEF=$(aws ecs describe-task-definition --task-definition "$FAMILY" --query 'taskDefinition')
+                    NEW_DEF=$(echo "$TASK_DEF" | jq --arg IMG "$REPO:$IMAGE_TAG" '
+                      .containerDefinitions[0].image = $IMG
+                      | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                            .compatibilities, .registeredAt, .registeredBy)')
+
+                    # Register the new revision and point the service at it
+                    NEW_ARN=$(aws ecs register-task-definition \
+                      --cli-input-json "$NEW_DEF" \
+                      --query 'taskDefinition.taskDefinitionArn' --output text)
+                    aws ecs update-service \
+                      --cluster "$CLUSTER" --service "$svc" \
+                      --task-definition "$NEW_ARN" >/dev/null
+                  done
+
+            - name: Wait for services to stabilize
+              run: |
+                  aws ecs wait services-stable --cluster "$CLUSTER" --services gateway orders
+                  echo "✅ Deployment complete."
